@@ -1,0 +1,13 @@
+name = "paradigma-orders"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# id чата, куда падают заявки и чеки (ваш личный id или id группы, у группы он с минусом)
+ADMIN_CHAT_ID = "000000000"
+# адрес сайта без слэша в конце; пустая строка = принимать заявки с любого сайта
+ALLOWED_ORIGIN = ""
+
+# Секреты НЕ пишите сюда — задайте командами:
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put WEBHOOK_SECRET

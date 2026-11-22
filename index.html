@@ -283,6 +283,18 @@ section{padding:clamp(56px,9vw,120px) clamp(20px,5vw,80px);max-width:1200px;marg
 .copy-btn.is-done{color:var(--ocean-900);border-color:var(--neon)}
 
 .pay-modal .btn{width:100%;justify-content:center}
+.pay-modal .btn[aria-busy="true"]{opacity:.75;cursor:progress}
+.pay-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+.pay-form__error{display:block;margin-top:.6em;font-size:.8rem;font-weight:600;color:var(--danger);text-align:center}
+.pay-form__error:empty{display:none}
+
+/* Экран «заявка отправлена» */
+.pay-done{text-align:center;padding-top:.4rem;display:grid;gap:.7rem}
+.pay-done[hidden]{display:none}
+.pay-done__icon{width:56px;height:56px;margin:0 auto .2rem;border-radius:50%;display:grid;place-items:center;font-size:1.6rem;font-weight:800;color:var(--ocean-900);background:var(--neon);box-shadow:0 0 0 6px rgba(20,240,214,.18),0 0 26px var(--neon-glow);animation:pop .45s var(--ease)}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+.pay-done__title{margin:0;font-size:1.15rem;color:var(--ocean-900)}
+.pay-done p{margin:0 0 .4rem;font-size:.9rem}
 .pay-modal__foot{margin:.9rem 0 0;font-size:.78rem;color:var(--ink-mute);text-align:center}
 
 /* Toast */
@@ -597,6 +609,8 @@ body.modal-open{overflow:hidden}
         <input type="text" name="contact" placeholder="@username или mail@example.com" autocomplete="email" required aria-describedby="contactError">
         <small class="pay-field__error" id="contactError" role="alert" aria-live="polite"></small>
       </label>
+      <!-- ловушка для спам-ботов: человек это поле не видит -->
+      <input class="pay-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
 
       <div class="pay-req">
         <div class="pay-req__head">
@@ -622,15 +636,37 @@ body.modal-open{overflow:hidden}
         </div>
       </div>
 
-      <button class="btn btn--primary" type="submit">Я оплатил · отправить чек</button>
+      <button class="btn btn--primary" type="submit" id="paySubmit">Я оплатил · отправить чек</button>
+      <small class="pay-form__error" id="formError" role="alert" aria-live="polite"></small>
       <p class="pay-modal__foot">После оплаты пришлите чек в Telegram-бот — ключ выдаётся вручную в течение 15 минут.</p>
     </form>
+
+    <div class="pay-done" id="payDone" hidden>
+      <div class="pay-done__icon" aria-hidden="true">✓</div>
+      <h4 class="pay-done__title">Заявка отправлена</h4>
+      <p>Последний шаг — пришлите скрин или файл чека в бота. Ключ придёт туда же в течение 15 минут.</p>
+      <a class="btn btn--primary" id="payBotLink" href="https://t.me/ParadigmaBot" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M21.94 4.3a1.2 1.2 0 0 0-1.62-1.36L2.7 9.86c-1.1.44-1.08 2.02.03 2.43l4.37 1.6 1.7 5.36c.2.64 1 .86 1.5.4l2.48-2.27 4.62 3.4c.66.49 1.6.12 1.77-.68L21.94 4.3ZM9.6 14.1l8.03-6.98c.2-.17-.05-.48-.27-.33l-9.7 6.27 1.3 4.13.34-2.75c.03-.13.1-.25.3-.34Z"/></svg>
+        Открыть бота и отправить чек
+      </a>
+      <button class="btn btn--ghost" type="button" data-close-pay>Закрыть</button>
+    </div>
   </div>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
+/* ============ НАСТРОЙКИ ЗАЯВОК ============
+   orderEndpoint — адрес обработчика из папки worker/ (см. README), например
+   'https://paradigma-orders.<ваш-аккаунт>.workers.dev/order'.
+   Пока пусто — заявка не отправляется, клиента сразу ведём в бота.
+   botUsername — ник бота без @. */
+var PAY_CONFIG = {
+  orderEndpoint: '',
+  botUsername: 'ParadigmaBot'
+};
+
 var REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* Toast */
@@ -736,6 +772,11 @@ var showToast = (function(){
   var form = document.getElementById('payForm');
   var input = form.querySelector('input[name="contact"]');
   var errEl = document.getElementById('contactError');
+  var formErrEl = document.getElementById('formError');
+  var submitBtn = document.getElementById('paySubmit');
+  var doneEl = document.getElementById('payDone');
+  var botLink = document.getElementById('payBotLink');
+  var currentPlan = 'Starter';
   var lastFocus = null;
 
   function setError(msg){
@@ -749,7 +790,11 @@ var showToast = (function(){
     priceEl.textContent = price;
     var reqPlanEl = document.getElementById('reqPlan');
     if (reqPlanEl) reqPlanEl.textContent = plan;
+    currentPlan = plan;
     setError('');
+    formErrEl.textContent = '';
+    form.hidden = false;
+    doneEl.hidden = true;
     lastFocus = document.activeElement;
     modal.classList.add('is-open');
     modal.setAttribute('aria-hidden', 'false');
@@ -783,7 +828,10 @@ var showToast = (function(){
   // Focus-trap
   modal.addEventListener('keydown', function(e){
     if (e.key !== 'Tab' || !modal.classList.contains('is-open')) return;
-    var focusables = dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    var focusables = Array.prototype.filter.call(
+      dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+      function(el){ return el.offsetParent !== null && el.tabIndex !== -1; }
+    );
     if (!focusables.length) return;
     var first = focusables[0];
     var last = focusables[focusables.length - 1];
@@ -816,15 +864,57 @@ var showToast = (function(){
     if (v) setError(validate(v));
   });
 
+  function botUrl(plan){
+    // payload для /start: только латиница/цифры/_ и до 64 символов
+    return 'https://t.me/' + PAY_CONFIG.botUsername + '?start=pay_' + String(plan).toLowerCase().replace(/[^a-z0-9_]/g, '');
+  }
+
+  function showDone(){
+    botLink.href = botUrl(currentPlan);
+    form.hidden = true;
+    doneEl.hidden = false;
+    form.reset();
+    setTimeout(function(){ botLink.focus(); }, 30);
+  }
+
+  function setBusy(busy){
+    submitBtn.disabled = busy;
+    submitBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    submitBtn.textContent = busy ? 'Отправляем…' : 'Я оплатил · отправить чек';
+  }
+
   form.addEventListener('submit', function(e){
     e.preventDefault();
-    var msg = validate(input.value.trim());
+    formErrEl.textContent = '';
+    var contact = input.value.trim();
+    var msg = validate(contact);
     setError(msg);
     if (msg){ input.focus(); return; }
-    // TODO: отправить заявку в Telegram-бот / на почту
-    closeModal();
-    form.reset();
-    showToast('Заявка принята — пришлите чек в Telegram-бот');
+
+    if (!PAY_CONFIG.orderEndpoint || !window.fetch){ showDone(); return; }
+
+    setBusy(true);
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function(){ if (ctrl) ctrl.abort(); }, 10000);
+    fetch(PAY_CONFIG.orderEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        plan: currentPlan,
+        contact: contact,
+        website: form.querySelector('input[name="website"]').value
+      }),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(res){
+      return res.json().catch(function(){ return {}; }).then(function(data){
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      });
+    }).then(showDone).catch(function(){
+      formErrEl.textContent = 'Не получилось отправить заявку. Попробуйте ещё раз или напишите напрямую в бота.';
+    }).then(function(){
+      clearTimeout(timer);
+      setBusy(false);
+    });
   });
 
   /* Скопировать реквизиты */
